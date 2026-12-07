@@ -94,6 +94,8 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
 <div id="panel" role="dialog" aria-label="Configurações">
   <label for="key">Chave da API do Gemini</label>
   <input id="key" type="password" autocomplete="off" placeholder="Cole a chave aqui">
+  <label for="model" style="margin-top:12px">Modelo</label>
+  <input id="model" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="gemini-flash-latest">
   <div class="row"><button id="save">Salvar</button><button id="clear">Remover</button></div>
   <small>A chave fica salva apenas no localStorage deste navegador.</small>
 </div>
@@ -118,8 +120,8 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
 
 <script>
 (() => {
-  const MODEL = 'gemini-flash-latest';
-  const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+  const DEFAULT_MODEL = 'gemini-flash-latest';
+  const endpoint = () => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(store.getModel())}:generateContent`;
   const SYSTEM = 'Você é o J.A.R.V.I.S., o assistente virtual inteligente e sofisticado do Senhor. Chame sempre o usuário de "Senhor". Responda sempre em português do Brasil, de forma curta (no máximo duas frases), educada e com leve elegância britânica. Nunca use emojis, asteriscos, markdown ou listas, pois sua resposta será lida em voz alta.';
   const $ = id => document.getElementById(id);
   const core = $('core'), statusEl = $('status'), log = $('log'), panel = $('panel'), keyInput = $('key');
@@ -128,8 +130,11 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
   const store = {
     get(){ try { return localStorage.getItem('jarvis_api_key') || ''; } catch { return ''; } },
     set(v){ try { localStorage.setItem('jarvis_api_key', v); return true; } catch { return false; } },
-    del(){ try { localStorage.removeItem('jarvis_api_key'); } catch {} }
+    del(){ try { localStorage.removeItem('jarvis_api_key'); } catch {} },
+    getModel(){ try { return localStorage.getItem('jarvis_model') || DEFAULT_MODEL; } catch { return DEFAULT_MODEL; } },
+    setModel(v){ try { v ? localStorage.setItem('jarvis_model', v) : localStorage.removeItem('jarvis_model'); } catch {} }
   };
+  const modelInput = document.getElementById('model');
 
   /* ---------- interface ---------- */
   function setState(state, text){
@@ -144,11 +149,20 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
     log.scrollTop = log.scrollHeight;
     return d;
   }
-  $('gear').onclick = () => { panel.classList.toggle('open'); keyInput.value = store.get(); if (panel.classList.contains('open')) keyInput.focus(); };
+  $('gear').onclick = () => {
+    panel.classList.toggle('open');
+    keyInput.value = store.get();
+    modelInput.value = store.getModel();
+    if (panel.classList.contains('open')) keyInput.focus();
+  };
   $('save').onclick = () => {
     const v = keyInput.value.trim();
-    if (!v) return;
-    store.set(v) ? setState('', 'CHAVE SALVA') : setState('', 'NÃO FOI POSSÍVEL SALVAR');
+    const m = modelInput.value.trim();
+    if (!v && !store.get()) return;
+    if (v) store.set(v);
+    store.setModel(m && m !== DEFAULT_MODEL ? m : '');
+    history.length = 0;
+    setState('', 'SALVO. MODELO: ' + store.getModel().toUpperCase());
     panel.classList.remove('open');
   };
   $('clear').onclick = () => { store.del(); keyInput.value = ''; setState('', 'CHAVE REMOVIDA'); };
@@ -221,7 +235,7 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
     history.push({ role: 'user', parts: [{ text }] });
     setState('thinking', 'PROCESSANDO');
     try {
-      const res = await fetch(ENDPOINT, {
+      const res = await fetch(endpoint(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({
@@ -231,7 +245,15 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
         })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || ('HTTP ' + res.status));
+      if (!res.ok) {
+        const friendly = {
+          429: 'a cota gratuita deste modelo acabou. Troque o modelo nas configurações ou tente mais tarde.',
+          404: 'o modelo "' + store.getModel() + '" não existe. Confira o nome nas configurações.',
+          400: 'a chave da API parece inválida ou o pedido foi recusado.',
+          403: 'a chave da API não tem permissão para este modelo.'
+        };
+        throw new Error(friendly[res.status] || data?.error?.message || ('HTTP ' + res.status));
+      }
       const raw = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
       const reply = clean(raw) || 'Não obtive resposta, Senhor.';
       history.push({ role: 'model', parts: [{ text: reply }] });
