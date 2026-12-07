@@ -182,17 +182,31 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
         || pool.find(v => /pt[-_]BR/i.test(v.lang))
         || pool[0] || null;
   }
+  let currentUtterance = null;
   function speak(text){
-    if (!('speechSynthesis' in window)) { setState('', 'TOQUE PARA FALAR'); return; }
+    if (!('speechSynthesis' in window)) { setState('', 'SEM VOZ NESTE NAVEGADOR'); return; }
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
+    currentUtterance = u;   // mantém referência (evita bug de coleta de lixo no Chrome)
     u.lang = 'pt-BR';
-    const v = pickVoice(); if (v) u.voice = v;
+    const v = pickVoice(); if (v && /^pt/i.test(v.lang)) u.voice = v;
     u.pitch = 0.7;   // tom levemente grave
     u.rate = 1;
-    u.onstart = () => setState('speaking', 'FALANDO');
-    u.onend = u.onerror = () => setState('', 'TOQUE PARA FALAR');
-    speechSynthesis.speak(u);
+    let started = false;
+    u.onstart = () => { started = true; setState('speaking', 'FALANDO'); };
+    u.onend = () => setState('', 'TOQUE PARA FALAR');
+    u.onerror = e => {
+      setState('', 'ERRO DE VOZ');
+      if (e.error && !['canceled', 'interrupted'].includes(e.error)) addMsg('Falha na voz: ' + e.error, 'err');
+    };
+    setTimeout(() => speechSynthesis.speak(u), 80);
+    setTimeout(() => {
+      if (!started && !speechSynthesis.speaking){
+        speechSynthesis.cancel();
+        setState('', 'VOZ INDISPONÍVEL');
+        addMsg('O navegador não conseguiu falar. Confira se a voz em português está instalada em Ajustes do Android, Saída de texto para voz.', 'err');
+      }
+    }, 4000);
   }
 
   /* ---------- comandos locais ---------- */
@@ -235,15 +249,19 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
     history.push({ role: 'user', parts: [{ text }] });
     setState('thinking', 'PROCESSANDO');
     try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 25000);
       const res = await fetch(endpoint(), {
+        signal: ctrl.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({
           system_instruction: { parts: [{ text: SYSTEM }] },
           contents: history.slice(-10),
-          generationConfig: { temperature: 0.7, maxOutputTokens: 300 }
+          generationConfig: { temperature: 0.7, maxOutputTokens: 1024 }
         })
       });
+      clearTimeout(timer);
       const data = await res.json();
       if (!res.ok) {
         const friendly = {
@@ -255,13 +273,14 @@ footer{font-size:.9rem;color:#3d6270;text-align:center}
         throw new Error(friendly[res.status] || data?.error?.message || ('HTTP ' + res.status));
       }
       const raw = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
-      const reply = clean(raw) || 'Não obtive resposta, Senhor.';
+      if (!clean(raw)) throw new Error('o modelo não devolveu texto (' + (data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || 'sem motivo') + '). Tente de novo ou troque o modelo.');
+      const reply = clean(raw);
       history.push({ role: 'model', parts: [{ text: reply }] });
       addMsg(reply, 'ai');
       speak(reply);
     } catch (e) {
       history.pop();
-      addMsg('Falha na comunicação, Senhor: ' + e.message, 'err');
+      addMsg('Falha na comunicação, Senhor: ' + (e.name === 'AbortError' ? 'o modelo demorou demais para responder. Tente de novo ou troque o modelo.' : e.message), 'err');
       setState('', 'ERRO');
     }
   }
